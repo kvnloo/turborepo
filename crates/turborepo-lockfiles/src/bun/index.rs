@@ -1,7 +1,7 @@
 //! Package indexing for efficient lockfile lookups.
 
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{HashMap, HashSet, hash_map::Entry},
     sync::Arc,
 };
 
@@ -25,6 +25,9 @@ pub struct PackageIndex {
     /// Workspace-scoped lookup for quick resolution
     /// Maps (workspace_name, package_name) -> lockfile key
     workspace_scoped: HashMap<(StringRef, StringRef), StringRef>,
+
+    /// Package names that at least one workspace has its own nested entry for.
+    workspace_nested_names: HashSet<StringRef>,
 
     /// Bundled dependency lookup indexed by dependency name.
     /// Maps dep_name -> `(parent_key, lockfile_key)` pairs sorted by
@@ -162,10 +165,21 @@ impl PackageIndex {
             }
         }
 
+        let workspace_nested_names = workspace_scoped
+            .keys()
+            .filter(|(parent, _)| {
+                by_key
+                    .get(parent)
+                    .is_some_and(|entry| PackageIdent::parse(&entry.ident).is_workspace())
+            })
+            .map(|(_, name)| Arc::clone(name))
+            .collect();
+
         Self {
             by_key,
             by_ident,
             workspace_scoped,
+            workspace_nested_names,
             bundled_by_name,
             nested_by_name,
         }
@@ -211,6 +225,11 @@ impl PackageIndex {
         let lookup_key = (Arc::from(workspace), Arc::from(package));
         let key = self.workspace_scoped.get(&lookup_key)?;
         self.by_key.get(key)
+    }
+
+    /// Whether any workspace has its own nested entry for `package`.
+    pub fn is_nested_under_workspace(&self, package: &str) -> bool {
+        self.workspace_nested_names.contains(package)
     }
 
     /// Names of packages with a nested entry (`parent/name`) directly under

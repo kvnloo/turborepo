@@ -6,7 +6,7 @@ use std::{
 use semver::Version;
 use turbopath::RelativeUnixPathBuf;
 
-use super::{BunLockfile, VersionSpec, resolve::LOCKFILE_KEY_SPEC_PREFIX};
+use super::{BunLockfile, PackageIdent, VersionSpec, resolve::LOCKFILE_KEY_SPEC_PREFIX};
 use crate::Lockfile;
 
 impl Lockfile for BunLockfile {
@@ -138,9 +138,26 @@ impl Lockfile for BunLockfile {
                             format!("={}", nested.version()),
                         );
                     }
-                    None => {
-                        deps.insert(dependency.to_string(), version.to_string());
-                    }
+                    // Without a nested entry Bun uses the hoisted one. Pin that
+                    // too when a workspace nests its own copy, because
+                    // `resolve_package` would pick the workspace's copy, which
+                    // this installation cannot see. Peers keep their range.
+                    None => match self.data.packages.get(dependency) {
+                        Some(hoisted)
+                            if self.index.is_nested_under_workspace(dependency)
+                                && (info.dependencies.contains_key(dependency)
+                                    || info.optional_dependencies.contains_key(dependency))
+                                && !PackageIdent::parse(&hoisted.ident).is_workspace() =>
+                        {
+                            deps.insert(
+                                format!("{LOCKFILE_KEY_SPEC_PREFIX}{dependency}"),
+                                format!("={}", hoisted.version()),
+                            );
+                        }
+                        _ => {
+                            deps.insert(dependency.to_string(), version.to_string());
+                        }
+                    },
                 }
             }
         }

@@ -1,4 +1,4 @@
-use std::str::FromStr;
+use std::{collections::BTreeMap, str::FromStr};
 
 use pretty_assertions::assert_eq;
 use serde_json::json;
@@ -1739,7 +1739,7 @@ fn test_all_transitive_closures_deterministic_with_workspace_scoped_packages() {
                 "app-a": ["app-a@workspace:apps/app-a"],
                 "app-b": ["app-b@workspace:apps/app-b"],
                 "shared": ["shared@1.0.0", "", {
-                    "dependencies": { "lib": ">=1.0.0" }
+                    "peerDependencies": { "lib": ">=1.0.0" }
                 }, "sha512-shared"],
                 "lib": ["lib@2.0.0", "", {}, "sha512-lib2"],
                 "app-a/lib": ["lib@2.0.0", "", {}, "sha512-lib2"],
@@ -3751,4 +3751,58 @@ fn test_prune_does_not_loop_on_malformed_nested_package_names() {
     assert!(reparsed.data.packages.contains_key("parent/@scope/a/b"));
     assert!(reparsed.data.packages.contains_key("parent/@scope"));
     assert!(!reparsed.data.packages.contains_key("@scope"));
+}
+
+#[test]
+fn test_hoisted_dependency_ignores_workspace_nested_version() {
+    // `ui` pins its own `dep`, but the hoisted `parent` is installed outside of
+    // `ui`, so Bun gives it the hoisted `dep`.
+    let contents = serde_json::to_string(&json!({
+        "lockfileVersion": 1,
+        "workspaces": {
+            "": { "name": "monorepo" },
+            "packages/app": {
+                "name": "app",
+                "dependencies": { "dep": "1.2.0" }
+            },
+            "packages/ui": {
+                "name": "ui",
+                "dependencies": { "dep": "1.1.0", "parent": "1.0.0" }
+            }
+        },
+        "packages": {
+            "app": ["app@workspace:packages/app"],
+            "dep": ["dep@1.2.0", "", {}, "sha512-hoisted"],
+            "parent": [
+                "parent@1.0.0",
+                "",
+                { "dependencies": { "dep": "^1.0.0" } },
+                "sha512-parent"
+            ],
+            "ui": ["ui@workspace:packages/ui"],
+            "ui/dep": ["dep@1.1.0", "", {}, "sha512-nested"]
+        }
+    }))
+    .unwrap();
+    let lockfile = BunLockfile::from_str(&contents).unwrap();
+
+    let closure = crate::transitive_closure(
+        &lockfile,
+        "packages/ui",
+        BTreeMap::from([
+            ("dep".to_string(), "1.1.0".to_string()),
+            ("parent".to_string(), "1.0.0".to_string()),
+        ]),
+        false,
+    )
+    .unwrap();
+    let mut keys: Vec<_> = closure.into_iter().map(|package| package.key).collect();
+    keys.sort();
+    assert_eq!(keys, ["dep@1.1.0", "dep@1.2.0", "parent@1.0.0"]);
+
+    let subgraph = Lockfile::subgraph(&lockfile, &["packages/ui".into()], &keys).unwrap();
+    let encoded = String::from_utf8(subgraph.encode().unwrap()).unwrap();
+    let pruned = BunLockfile::from_str(&encoded).unwrap();
+    assert_eq!(pruned.data.packages["dep"].ident, "dep@1.2.0");
+    assert_eq!(pruned.data.packages["ui/dep"].ident, "dep@1.1.0");
 }
